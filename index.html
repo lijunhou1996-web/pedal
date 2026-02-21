@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vibe Book</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body{
+      margin:0;
+      font-family: ui-serif, Georgia, "Times New Roman", serif;
+      line-height:1.7;
+      min-height:100vh;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      padding:24px;
+    }
+    .wrap{ max-width: 900px; width:100%; }
+    .card{
+      border: 1px solid rgba(127,127,127,0.35);
+      border-radius: 18px;
+      padding: 28px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.08);
+      backdrop-filter: blur(6px);
+    }
+    h1{
+      font-size: 18px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      opacity: 0.75;
+      margin: 0 0 16px 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+      display:flex;
+      gap:10px;
+      align-items:center;
+      flex-wrap:wrap;
+    }
+    .pill{
+      display:inline-block;
+      padding:3px 10px;
+      border-radius:999px;
+      border: 1px solid rgba(127,127,127,0.35);
+      font-size: 12px;
+      opacity: 0.85;
+      text-transform:none;
+      letter-spacing: normal;
+    }
+    #passage{
+      font-size: 22px;
+      white-space: pre-wrap;
+    }
+    .controls{
+      display:flex;
+      gap:10px;
+      flex-wrap:wrap;
+      margin-top:18px;
+      align-items:center;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+    }
+    button, label.btn{
+      border: 1px solid rgba(127,127,127,0.45);
+      background: transparent;
+      padding: 10px 14px;
+      border-radius: 12px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    button:hover, label.btn:hover{ opacity: 0.85; }
+    input[type="file"]{ display:none; }
+    .meta{
+      margin-left:auto;
+      font-size: 13px;
+      opacity: 0.75;
+      min-width: 220px;
+      text-align:right;
+    }
+    .small{
+      font-size: 13px;
+      opacity: 0.75;
+      margin-top: 10px;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+    }
+    textarea{
+      width:100%;
+      min-height:180px;
+      margin-top:12px;
+      border-radius: 12px;
+      border: 1px solid rgba(127,127,127,0.35);
+      padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 13px;
+      line-height: 1.5;
+      background: transparent;
+    }
+    details{
+      margin-top:16px;
+      border-radius:12px;
+      border: 1px dashed rgba(127,127,127,0.4);
+      padding:12px 14px;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+    }
+    summary{ cursor:pointer; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>
+        Vibe Book
+        <span class="pill" id="bookName">No book loaded</span>
+        <span class="pill" id="modeName">2–3 connected paragraphs</span>
+      </h1>
+
+      <div id="passage">Load a .txt book (converted from EPUB) or paste text below, then press “Next passage”.</div>
+
+      <div class="controls">
+        <label class="btn">
+          Load .txt book
+          <input id="fileInput" type="file" accept=".txt,text/plain" />
+        </label>
+        <button id="nextBtn" type="button">Next passage</button>
+        <button id="copyBtn" type="button">Copy</button>
+        <button id="resetBtn" type="button">Reset history</button>
+        <div class="meta" id="meta"></div>
+      </div>
+
+      <details>
+        <summary>Or paste book text here</summary>
+        <div class="small">
+          Tip: paragraphs should be separated by blank lines. Very short “paragraphs” (like headings/page numbers) are ignored.
+        </div>
+        <textarea id="pasteArea" placeholder="Paste your book text here..."></textarea>
+        <div class="controls" style="margin-top:10px;">
+          <button id="usePasteBtn" type="button">Use pasted text</button>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    // ---- Vibe Book: Random connected-paragraph reader (single-file) ----
+    // Key behavior:
+    // - Convert EPUB -> TXT (Calibre), load the .txt here
+    // - Parses paragraphs split by blank lines
+    // - Shows 2–3 connected paragraphs starting at a random paragraph
+    // - Reduces repeats by using a shuffled "bag" of start indices
+    // - Persists book + history in localStorage (when browser allows)
+
+    const MIN_LEN = 120; // ignore tiny paragraphs
+    const STORAGE_KEY = "vibeBookConnected:v1";
+
+    const elPassage = document.getElementById("passage");
+    const elMeta = document.getElementById("meta");
+    const elBookName = document.getElementById("bookName");
+    const fileInput = document.getElementById("fileInput");
+    const pasteArea = document.getElementById("pasteArea");
+
+    let state = loadState() || {
+      bookName: "No book loaded",
+      paragraphs: [],
+      bag: [],       // shuffled start indices not yet used
+      shownCount: 0  // how many passages shown (not paragraphs)
+    };
+
+    renderMeta();
+    renderInitial();
+
+    // ---------- Events ----------
+    document.getElementById("nextBtn").addEventListener("click", () => {
+      if (!state.paragraphs.length) {
+        elPassage.textContent = "No book loaded yet. Load a .txt file or paste text below.";
+        return;
+      }
+      showRandomConnectedPassage();
+    });
+
+    document.getElementById("copyBtn").addEventListener("click", async () => {
+      const text = elPassage.textContent || "";
+      try {
+        await navigator.clipboard.writeText(text);
+        elMeta.textContent = "Copied.";
+        setTimeout(renderMeta, 900);
+      } catch {
+        elMeta.textContent = "Copy failed (browser blocked it).";
+        setTimeout(renderMeta, 1200);
+      }
+    });
+
+    document.getElementById("resetBtn").addEventListener("click", () => {
+      resetBag();
+      state.shownCount = 0;
+      saveState();
+      elMeta.textContent = "History reset.";
+      setTimeout(renderMeta, 900);
+    });
+
+    fileInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+
+      const text = await file.text();
+      loadBookText(text, file.name);
+
+      // show something immediately
+      showRandomConnectedPassage();
+
+      // allow re-loading same file later
+      fileInput.value = "";
+    });
+
+    document.getElementById("usePasteBtn").addEventListener("click", () => {
+      const text = pasteArea.value.trim();
+      if (!text) return;
+      loadBookText(text, "Pasted text");
+      showRandomConnectedPassage();
+    });
+
+    // ---------- Core ----------
+    function loadBookText(text, bookName) {
+      const paragraphs = parseParagraphs(text);
+
+      state.bookName = bookName || "Untitled";
+      state.paragraphs = paragraphs;
+      state.shownCount = 0;
+
+      resetBag();
+      saveState();
+
+      elBookName.textContent = state.bookName;
+      renderMeta();
+    }
+
+    function parseParagraphs(text) {
+      // Normalize newlines
+      const t = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+      // Split on 2+ newlines (blank lines)
+      const raw = t.split(/\n{2,}/g)
+        .map(p => p.replace(/\s+\n/g, "\n").trim())
+        .map(p => p.replace(/[ \t]+/g, " ").trim());
+
+      // Filter short + empty
+      return raw.filter(p => p && p.length >= MIN_LEN);
+    }
+
+    function resetBag() {
+      state.bag = Array.from({ length: state.paragraphs.length }, (_, i) => i);
+      shuffle(state.bag);
+    }
+
+    function showRandomConnectedPassage() {
+      if (!state.bag.length) resetBag();
+
+      const startIdx = state.bag.pop();
+
+      // Choose 2 most of the time, 3 sometimes
+      const count = Math.random() < 0.65 ? 2 : 3;
+
+      // Slice connected paragraphs; stops at end naturally
+      const slice = state.paragraphs.slice(startIdx, startIdx + count);
+
+      // If we hit end and got only 1 paragraph, try another start (once)
+      if (slice.length < 2 && state.bag.length) {
+        const startIdx2 = state.bag.pop();
+        const slice2 = state.paragraphs.slice(startIdx2, startIdx2 + count);
+        elPassage.textContent = slice2.join("\n\n");
+      } else {
+        elPassage.textContent = slice.join("\n\n");
+      }
+
+      state.shownCount += 1;
+      saveState();
+
+      elBookName.textContent = state.bookName;
+      elMeta.textContent = `Passage ${state.shownCount} • Paragraphs: ${state.paragraphs.length} • Remaining starts: ${state.bag.length}`;
+    }
+
+    function shuffle(arr) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    }
+
+    // ---------- Persistence ----------
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {}
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    }
+
+    // ---------- UI ----------
+    function renderMeta() {
+      if (!state.paragraphs.length) {
+        elMeta.textContent = "Load a book to begin.";
+      } else {
+        elMeta.textContent = `Paragraphs: ${state.paragraphs.length} • Passages shown: ${state.shownCount}`;
+      }
+      elBookName.textContent = state.bookName;
+    }
+
+    function renderInitial() {
+      if (state.paragraphs.length) {
+        elPassage.textContent = "Press “Next passage” to open the book.";
+        elBookName.textContent = state.bookName;
+      }
+    }
+  </script>
+</body>
+</html>
